@@ -1,0 +1,578 @@
+<!DOCTYPE html>
+<html lang="zh">
+
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Multi-Cursor Settings</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+            width: 300px;
+            padding: 16px;
+            background: #fff;
+            color: #333;
+        }
+
+        .header {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            margin-bottom: 16px;
+            padding-bottom: 12px;
+            border-bottom: 1px solid #eee;
+        }
+
+        .logo {
+            width: 32px;
+            height: 32px;
+            border-radius: 6px;
+            overflow: hidden;
+        }
+
+        .logo img {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+        }
+
+        .title {
+            font-size: 16px;
+            font-weight: 600;
+        }
+
+        .subtitle {
+            font-size: 11px;
+            color: #888;
+        }
+
+        .tabs {
+            display: flex;
+            border-bottom: 1px solid #eee;
+            margin-bottom: 14px;
+        }
+
+        .tab {
+            flex: 1;
+            padding: 8px;
+            text-align: center;
+            font-size: 12px;
+            font-weight: 500;
+            color: #666;
+            cursor: pointer;
+            border-bottom: 2px solid transparent;
+            transition: all 0.2s ease;
+        }
+
+        .tab:hover {
+            color: #333;
+        }
+
+        .tab.active {
+            color: #007bff;
+            border-bottom-color: #007bff;
+        }
+
+        .tab-content {
+            display: none;
+            max-height: 320px;
+            overflow-y: auto;
+        }
+
+        .tab-content.active {
+            display: block;
+        }
+
+        .section {
+            margin-bottom: 16px;
+        }
+
+        .section-title {
+            font-size: 11px;
+            font-weight: 600;
+            color: #888;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+            margin-bottom: 10px;
+        }
+
+        .setting-item {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 10px 0;
+            border-bottom: 1px solid #f5f5f5;
+        }
+
+        .setting-item:last-child {
+            border-bottom: none;
+        }
+
+        .setting-label {
+            font-size: 13px;
+            color: #333;
+        }
+
+        .setting-desc {
+            font-size: 11px;
+            color: #888;
+            margin-top: 2px;
+        }
+
+        /* Toggle Switch */
+        .toggle {
+            position: relative;
+            width: 40px;
+            height: 22px;
+            flex-shrink: 0;
+        }
+
+        .toggle input {
+            opacity: 0;
+            width: 0;
+            height: 0;
+        }
+
+        .toggle-slider {
+            position: absolute;
+            cursor: pointer;
+            top: 0;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            background-color: #ccc;
+            transition: 0.3s;
+            border-radius: 22px;
+        }
+
+        .toggle-slider:before {
+            position: absolute;
+            content: "";
+            height: 18px;
+            width: 18px;
+            left: 2px;
+            bottom: 2px;
+            background-color: white;
+            transition: 0.3s;
+            border-radius: 50%;
+        }
+
+        .toggle input:checked+.toggle-slider {
+            background-color: #007bff;
+        }
+
+        .toggle input:checked+.toggle-slider:before {
+            transform: translateX(18px);
+        }
+
+        /* Select dropdown */
+        .select-wrapper {
+            position: relative;
+            flex-shrink: 0;
+        }
+
+        .select-wrapper select {
+            appearance: none;
+            -webkit-appearance: none;
+            background: #f5f5f5;
+            border: 1px solid #ddd;
+            border-radius: 6px;
+            padding: 6px 28px 6px 10px;
+            font-size: 12px;
+            color: #333;
+            cursor: pointer;
+            outline: none;
+            min-width: 100px;
+        }
+
+        .select-wrapper select:focus {
+            border-color: #007bff;
+        }
+
+        .select-wrapper::after {
+            content: '';
+            position: absolute;
+            right: 10px;
+            top: 50%;
+            transform: translateY(-50%);
+            border: 4px solid transparent;
+            border-top-color: #666;
+            pointer-events: none;
+        }
+
+        .shortcut-list {
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+
+        .shortcut-item {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 8px 10px;
+            background: #f8f9fa;
+            border-radius: 6px;
+            cursor: pointer;
+            transition: background 0.15s ease;
+        }
+
+        .shortcut-item:hover {
+            background: #f0f0f0;
+        }
+
+        .shortcut-item.editing {
+            background: #e8f5e9;
+        }
+
+        .shortcut-label {
+            font-size: 12px;
+            color: #333;
+            flex-shrink: 0;
+        }
+
+        .shortcut-keys {
+            display: flex;
+            gap: 4px;
+            align-items: center;
+        }
+
+        .key {
+            background: #fff;
+            border: 1px solid #ddd;
+            border-radius: 4px;
+            padding: 3px 8px;
+            font-size: 11px;
+            font-family: -apple-system, BlinkMacSystemFont, 'SF Mono', 'Monaco', monospace;
+            color: #555;
+        }
+
+        .key.mod {
+            background: #007bff;
+            border-color: #0056b3;
+            color: #fff;
+        }
+
+        .shortcut-edit {
+            display: none;
+            align-items: center;
+            gap: 6px;
+        }
+
+        .shortcut-item.editing .shortcut-keys {
+            display: none;
+        }
+
+        .shortcut-item.editing .shortcut-edit {
+            display: flex;
+        }
+
+        .shortcut-input {
+            padding: 5px 10px;
+            border: 2px solid #007bff;
+            border-radius: 4px;
+            font-size: 11px;
+            width: 120px;
+            outline: none;
+            text-align: center;
+            font-weight: 500;
+        }
+
+        .shortcut-input.recording {
+            animation: pulse 1s infinite;
+        }
+
+        .shortcut-input.error {
+            border-color: #d93025;
+            color: #d93025;
+            animation: none;
+        }
+
+        @keyframes pulse {
+
+            0%,
+            100% {
+                border-color: #007bff;
+            }
+
+            50% {
+                border-color: #0096ff;
+            }
+        }
+
+        .edit-btn {
+            padding: 5px 12px;
+            font-size: 11px;
+            border: none;
+            border-radius: 4px;
+            cursor: pointer;
+            transition: background 0.15s ease;
+            font-weight: 500;
+        }
+
+        .edit-btn.primary {
+            background: #007bff;
+            color: #fff;
+        }
+
+        .edit-btn.primary:hover {
+            background: #0056b3;
+        }
+
+        .edit-btn.secondary {
+            background: #eee;
+            color: #666;
+        }
+
+        .edit-btn.secondary:hover {
+            background: #ddd;
+        }
+
+        .footer {
+            margin-top: 16px;
+            padding-top: 12px;
+            border-top: 1px solid #eee;
+        }
+
+        .footer-top {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 8px;
+        }
+
+        .footer-bottom {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+
+        .version-info {
+            font-size: 11px;
+            color: #888;
+        }
+
+        .version-info .author {
+            color: #007bff;
+        }
+
+        .doc-link {
+            font-size: 11px;
+            color: #007bff;
+            background: none;
+            border: none;
+            cursor: pointer;
+            text-decoration: none;
+            display: flex;
+            align-items: center;
+            gap: 4px;
+        }
+
+        .doc-link:hover {
+            text-decoration: underline;
+        }
+
+        .doc-link svg {
+            width: 14px;
+            height: 14px;
+            fill: currentColor;
+        }
+
+        .reset-btn {
+            font-size: 11px;
+            color: #e53e3e;
+            background: none;
+            border: none;
+            cursor: pointer;
+        }
+
+        .reset-btn:hover {
+            text-decoration: underline;
+        }
+
+        .toast {
+            position: fixed;
+            bottom: 20px;
+            left: 50%;
+            transform: translateX(-50%) translateY(20px);
+            background: #007bff;
+            color: #fff;
+            padding: 8px 16px;
+            border-radius: 6px;
+            font-size: 12px;
+            opacity: 0;
+            transition: all 0.2s ease;
+            pointer-events: none;
+            white-space: nowrap;
+        }
+
+        .toast.show {
+            opacity: 1;
+            transform: translateX(-50%) translateY(0);
+        }
+
+        .hint {
+            font-size: 10px;
+            color: #999;
+            margin-top: 8px;
+            text-align: center;
+        }
+
+        /* Status indicator */
+        .status-indicator {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 6px;
+            padding: 8px;
+            background: #d4edda;
+            color: #155724;
+            border-radius: 4px;
+            margin-bottom: 10px;
+        }
+
+        .status-dot {
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            background: #28a745;
+        }
+
+        .always-enabled {
+            font-size: 12px;
+            color: #666;
+            text-align: center;
+            padding: 5px;
+        }
+    </style>
+</head>
+
+<body>
+    <div class="header">
+        <div class="logo">
+            <img src="img/icon48.png" alt="Multi-Selector">
+        </div>
+        <div>
+            <div class="title">Multi-Selector</div>
+            <div class="subtitle">多选工具</div>
+        </div>
+    </div>
+
+    <div class="tabs">
+        <div class="tab active" data-tab="shortcuts">快捷键</div>
+        <div class="tab" data-tab="settings">设置</div>
+    </div>
+
+    <div id="shortcuts-tab" class="tab-content active">
+        <div class="section">
+            <div class="section-title">键盘快捷键</div>
+            <div class="shortcut-list">
+                <div class="shortcut-item" data-action="multiSelect">
+                    <div class="shortcut-label">
+                        <span>多选高亮</span>
+                    </div>
+                    <div class="shortcut-keys">
+                        <span class="key mod">Ctrl</span>
+                        <span class="key">Click</span>
+                        <label class="toggle">
+                            <input type="checkbox" class="shortcut-toggle" checked>
+                            <span class="toggle-slider"></span>
+                        </label>
+                    </div>
+                </div>
+                <div class="shortcut-item" data-action="areaSelect">
+                    <div class="shortcut-label">
+                        <span>区域选择</span>
+                    </div>
+                    <div class="shortcut-keys">
+                        <span class="key mod">Shift</span>
+                        <span class="key mod">Alt</span>
+                        <span class="key">Click</span>
+                        <label class="toggle">
+                            <input type="checkbox" class="shortcut-toggle" checked>
+                            <span class="toggle-slider"></span>
+                        </label>
+                    </div>
+                </div>
+                <div class="shortcut-item" data-action="copy">
+                    <div class="shortcut-label">
+                        <span>复制选中内容</span>
+                    </div>
+                    <div class="shortcut-keys">
+                        <span class="key mod">Ctrl</span>
+                        <span class="key">C</span>
+                    </div>
+                </div>
+
+            </div>
+        </div>
+    </div>
+
+    <div id="settings-tab" class="tab-content">
+        <div class="section">
+            <!-- <div class="section-title">高级设置</div> -->
+            <div class="setting-item">
+                <div>
+                    <div class="setting-label">高亮颜色</div>
+                    <div class="setting-desc">选择高亮的颜色</div>
+                </div>
+                <div class="select-wrapper">
+                    <select id="highlightColor">
+                        <option value="blue">蓝色</option>
+                        <option value="green">绿色</option>
+                        <option value="yellow">黄色</option>
+                        <option value="purple">紫色</option>
+                    </select>
+                </div>
+            </div>
+            <div class="setting-item">
+                <div>
+                    <div class="setting-label">高亮透明度</div>
+                    <div class="setting-desc">调整高亮的透明度</div>
+                </div>
+                <div class="select-wrapper">
+                    <select id="highlightOpacity">
+                        <option value="0.3">低</option>
+                        <option value="0.5">中</option>
+                        <option value="0.7">高</option>
+                    </select>
+                </div>
+            </div>
+            <div class="setting-item">
+                <div>
+                    <div class="setting-label">复制方式</div>
+                    <div class="setting-desc">选择复制内容的排序方式</div>
+                </div>
+                <div class="select-wrapper">
+                    <select id="copyOrder">
+                        <option value="selection">按选中顺序复制</option>
+                        <option value="dom">按页面结构顺序复制</option>
+                    </select>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="footer">
+        <div class="footer-top">
+            <span class="version-info">v1.0.0 by <span class="author">YiHui</span></span>
+        </div>
+        <div class="footer-bottom">
+            <span></span>
+            <!-- <button class="reset-btn" id="reset-btn">重置为默认</button> -->
+        </div>
+    </div>
+
+    <div class="toast" id="toast">设置已保存</div>
+
+    <script src="js/popup.js"></script>
+
+</body>
+
+</html>

@@ -1,0 +1,8 @@
+/* 内联高亮样式 */
+.multicursor-highlight {
+  background-color: rgb(51, 103, 209);
+  border-radius: 2px;
+  color: whitesmoke;
+  padding-top: 1px;
+  padding-bottom: 2px;
+}
