@@ -46,12 +46,14 @@
             this.highlightColor = '#007bff';  // 默认高亮颜色
             this.highlightOpacity = '0.3';  // 默认高亮透明度
             this.copyOrder = 'selection';  // 默认按选中顺序复制
+            this.sideBarEnabled = true;  // 默认开启侧边选中区
             this.storedSelections = [];  // 使用自定义存储保存选择区域
             this.isSelecting = false;  // 是否正在选择
             this.startX = 0;  // 选择起始X坐标
             this.startY = 0;  // 选择起始Y坐标
             this.currentSelectionRect = null;  // 当前选择矩形
             this.tempContainer = null;  // 临时容器
+            this.sidebarElement = null;  // 侧边栏元素
 
             // 从存储加载初始设置
             this.loadSettingsFromStorage();
@@ -112,7 +114,8 @@
         // 处理普通Click事件 - 清空之前保存的选中信息
         handleNormalClick(event) {
             // 如果不是Ctrl+Click或Shift+Alt+Click，则清空之前保存的选中信息
-            if (!event.ctrlKey && !(event.shiftKey && event.altKey)) {
+            // 但如果点击发生在侧边栏内，则不清空选中内容
+            if (!event.ctrlKey && !(event.shiftKey && event.altKey) && !this.isClickInSidebar(event)) {
                 this.clearAllSelections();
             }
         }
@@ -269,25 +272,29 @@
 
         // 清空所有选择
         clearAllSelections() {
-            // 移除所有选择元素
-            this.storedSelections.forEach(selection => {
-                if (selection.element && selection.element.parentNode) {
-                    // 将高亮span中的内容移回原文档
-                    const parent = selection.element.parentNode;
-                    const content = selection.element.childNodes;
+            // 扫描页面中的所有高亮标签并移除它们
+            const allHighlights = document.querySelectorAll('.multicursor-highlight');
 
-                    // 将子节点移回父节点
-                    while (content.length > 0) {
-                        parent.insertBefore(content[0], selection.element);
-                    }
+            allHighlights.forEach(highlight => {
+                // 将高亮标签中的内容移回原文档
+                const parent = highlight.parentNode;
+                const content = highlight.childNodes;
 
-                    // 移除高亮span
-                    parent.removeChild(selection.element);
-                }
+                // 将子节点移回父节点
+                const childNodesArray = Array.from(content);
+                childNodesArray.forEach(child => {
+                    parent.insertBefore(child, highlight);
+                });
+
+                // 移除高亮span
+                parent.removeChild(highlight);
             });
 
-            // 清空存储
+            // 同时清空存储
             this.storedSelections = [];
+
+            // 更新侧边栏显示
+            this.updateSidebarDisplay();
         }
 
         // 添加当前选择到存储中
@@ -304,8 +311,17 @@
 
                 // 检查范围是否跨越多个节点
                 if (this.isRangeCrossMultipleNodes(clonedRange)) {
-                    // 如果跨越多个节点，分别处理每个文本节点
-                    this.handleCrossNodeSelection(clonedRange, range);
+                    // 如果跨越多个节点，按新策略处理
+                    // 1. 将选中区域按节点拆分，并对每个区域使用非跨节点方案进行高亮
+                    this.handleMultiNodeSelection(clonedRange, range);
+
+                    // 2. 移除嵌套的高亮节点
+                    this.removeNestedHighlights();
+
+                    // 3. 合并相邻的高亮节点
+                    this.mergeAdjacentHighlights();
+                    // 更新侧边栏显示
+                    this.updateSidebarDisplay();
                 } else {
                     // 如果不跨越节点，正常使用span包装
                     const highlightSpan = document.createElement('span');
@@ -313,20 +329,39 @@
                     highlightSpan.style.backgroundColor = this.getHighlightStyle();
                     highlightSpan.style.borderRadius = '2px';
 
+                    // 检查选中范围内是否包含已有的高亮标签，如果有则先移除
+                    const existingHighlightsInRange = this.getHighlightsInRange(clonedRange);
+                    if (existingHighlightsInRange.length > 0) {
+                        // 移除选中范围内的所有现有高亮标签
+                        existingHighlightsInRange.forEach(highlight => {
+                            this.removeHighlightElement(highlight);
+                        });
+                    }
+
                     // 将选中内容包装在高亮span中
                     try {
                         clonedRange.surroundContents(highlightSpan);
 
                         // 保存选择到自定义存储
-                        this.storedSelections.push({
+                        this.addSelectionToStore({
                             element: highlightSpan,  // 保存高亮元素
                             range: clonedRange,
                             text: clonedRange.toString(),
                             originalRange: range  // 保存原始范围
                         });
+                        // 更新侧边栏显示
+                        this.updateSidebarDisplay();
                     } catch (e) {
                         // 如果无法包装，分割处理
-                        this.handleCrossNodeSelection(clonedRange, range);
+                        this.handleMultiNodeSelection(clonedRange, range);
+
+                        // 移除嵌套的高亮节点
+                        this.removeNestedHighlights();
+
+                        // 合并相邻的高亮节点
+                        this.mergeAdjacentHighlights();
+                        // 更新侧边栏显示
+                        this.updateSidebarDisplay();
                     }
                 }
             }
@@ -372,13 +407,7 @@
             return textNodes;
         }
 
-        // 检查矩形是否在选择区域内
-        isInSelectionRect(nodeRect, selectionRect) {
-            return !(nodeRect.right < selectionRect.left ||
-                nodeRect.left > selectionRect.right ||
-                nodeRect.bottom < selectionRect.top ||
-                nodeRect.top > selectionRect.bottom);
-        }
+
 
         // 高亮矩形与文本节点的交集部分
         highlightRectIntersection(node, selectionRect) {
@@ -464,6 +493,7 @@
                     this.applyHighlightToRange(range);
                 } else {
                     // 否则，逐字符检查，只高亮在矩形内的部分
+                    // 但要避免过度分割，尽可能保持较大段落
                     this.highlightSegmentCharacters(node, startIdx, endIdx, selectionRect);
                 }
             } catch (e) {
@@ -475,282 +505,51 @@
         // 逐字符高亮段
         highlightSegmentCharacters(node, startIdx, endIdx, selectionRect) {
             let i = startIdx;
+
+            // 找到所有连续的在选择矩形内的字符序列
+            const segments = [];
+            let currentStart = -1;
+
             while (i < endIdx) {
-                // 找到连续的在选择矩形内的字符序列
-                let segmentStart = -1;
-                let segmentEnd = -1;
+                try {
+                    const charRange = document.createRange();
+                    charRange.setStart(node, i);
+                    charRange.setEnd(node, i + 1);
 
-                // 寻找下一个在矩形内的字符序列
-                while (i < endIdx) {
-                    try {
-                        const charRange = document.createRange();
-                        charRange.setStart(node, i);
-                        charRange.setEnd(node, i + 1);
+                    const charRect = charRange.getBoundingClientRect();
 
-                        const charRect = charRange.getBoundingClientRect();
-
-                        if (charRect.width > 0 && charRect.height > 0 &&
-                            this.isCharInSelectionRect(charRect, selectionRect)) {
-                            segmentStart = i;
-                            // 找到连续的在矩形内的字符序列
-                            while (i < endIdx) {
-                                const nextCharRange = document.createRange();
-                                nextCharRange.setStart(node, i);
-                                nextCharRange.setEnd(node, i + 1);
-
-                                const nextCharRect = nextCharRange.getBoundingClientRect();
-
-                                if (nextCharRect.width > 0 && nextCharRect.height > 0 &&
-                                    this.isCharInSelectionRect(nextCharRect, selectionRect)) {
-                                    i++;
-                                } else {
-                                    break;
-                                }
-                            }
-                            segmentEnd = i;
-
-                            // 高亮找到的连续字符序列
-                            if (segmentStart < segmentEnd) {
-                                this.applyHighlightToRangeByIndices(node, segmentStart, segmentEnd);
-                            }
-                            break; // 找到一个序列后跳出，继续寻找下一个序列
-                        } else {
-                            i++;
+                    if (charRect.width > 0 && charRect.height > 0 &&
+                        this.isCharInSelectionRect(charRect, selectionRect)) {
+                        // 字符在选择矩形内
+                        if (currentStart === -1) {
+                            currentStart = i;  // 开始一个新的段
                         }
-                    } catch (e) {
-                        i++;
-                        continue;
-                    }
-                }
-            }
-        }
-
-        // 检查段是否完全在选择矩形内
-        isSegmentFullyInSelectionRect(segmentRect, selectionRect) {
-            // 检查段的边界是否都在选择矩形内
-            return segmentRect.left >= selectionRect.left &&
-                segmentRect.right <= selectionRect.right &&
-                segmentRect.top >= selectionRect.top &&
-                segmentRect.bottom <= selectionRect.bottom;
-        }
-
-        // 应用高亮到指定范围
-        applyHighlightToRange(range) {
-            const highlightSpan = document.createElement('span');
-            highlightSpan.className = 'multicursor-highlight';
-            highlightSpan.style.backgroundColor = this.getHighlightStyle();
-
-            try {
-                range.surroundContents(highlightSpan);
-
-                // 保存选择到自定义存储
-                this.storedSelections.push({
-                    element: highlightSpan,
-                    range: range,
-                    text: range.toString(),
-                    originalRange: range
-                });
-            } catch (e) {
-                // 如果无法包装，尝试提取内容
-                const content = range.extractContents();
-                if (content.textContent.trim() !== '') {
-                    highlightSpan.appendChild(content);
-                    range.insertNode(highlightSpan);
-
-                    // 重新设置选择范围到新插入的节点
-                    const newRange = document.createRange();
-                    newRange.selectNodeContents(highlightSpan);
-
-                    // 保存选择到自定义存储
-                    this.storedSelections.push({
-                        element: highlightSpan,
-                        range: newRange,
-                        text: highlightSpan.textContent,
-                        originalRange: range
-                    });
-                }
-            }
-        }
-
-        // 通过索引应用高亮到范围
-        applyHighlightToRangeByIndices(node, startIdx, endIdx) {
-            try {
-                const range = document.createRange();
-                range.setStart(node, startIdx);
-                range.setEnd(node, endIdx);
-
-                this.applyHighlightToRange(range);
-            } catch (e) {
-                // 忽略错误
-            }
-        }
-
-        // 检查字符是否在选择矩形内
-        isCharInSelectionRect(charRect, selectionRect) {
-            // 检查字符矩形是否与选择矩形相交
-            return !(charRect.right < selectionRect.left ||
-                charRect.left > selectionRect.right ||
-                charRect.bottom < selectionRect.top ||
-                charRect.top > selectionRect.bottom);
-        }
-
-        // 高亮部分在选择区域内的文本
-        highlightPartialTextInRectangle(node, selectionRect) {
-            // 尝试更精确地识别部分在选择区域内的文本
-            const text = node.textContent;
-
-            if (!text || text.trim() === '') return;
-
-            // 使用范围选择来精确确定哪些字符在选择区域内
-            const range = document.createRange();
-            range.setStart(node, 0);
-            range.setEnd(node, node.length);
-
-            // 检查整个范围的边界矩形是否与选择区域相交
-            const fullRangeRect = range.getBoundingClientRect();
-
-            if (this.isInSelectionRect(fullRangeRect, selectionRect)) {
-                // 如果整个范围与选择区域相交，尝试逐字符检查
-                this.processCharacterByCharacter(node, selectionRect);
-            }
-        }
-
-        // 逐字符处理文本节点
-        processCharacterByCharacter(node, selectionRect) {
-            const text = node.textContent;
-            let startIndex = 0;
-
-            // 创建一个临时的隐藏元素来测量单个字符的位置
-            const tempSpan = document.createElement('span');
-            tempSpan.style.visibility = 'hidden';
-            tempSpan.style.whiteSpace = 'pre';
-            tempSpan.style.position = 'absolute';
-            document.body.appendChild(tempSpan);
-
-            try {
-                // 遍历文本中的每个字符
-                for (let i = 0; i <= text.length; i++) {
-                    if (i === text.length) {
-                        // 如果到达文本末尾且有未处理的文本段
-                        if (startIndex < i) {
-                            this.createHighlightRange(node, startIndex, i, selectionRect);
-                        }
-                        break;
-                    }
-
-                    // 检查当前字符是否在选择区域内
-                    const charInRange = this.isCharacterInSelection(i, node, selectionRect, tempSpan);
-
-                    if (!charInRange && startIndex < i) {
-                        // 如果当前字符不在区域内，但前面有字符在区域内，则高亮前面的段
-                        this.createHighlightRange(node, startIndex, i, selectionRect);
-                        startIndex = i;
-                    } else if (charInRange && startIndex === i) {
-                        // 如果当前字符在区域内且是新段的开始
-                        startIndex = i;
-                    }
-                }
-            } finally {
-                // 清理临时元素
-                if (tempSpan.parentNode) {
-                    tempSpan.parentNode.removeChild(tempSpan);
-                }
-            }
-        }
-
-        // 创建高亮范围
-        createHighlightRange(node, startOffset, endOffset, selectionRect) {
-            if (startOffset >= endOffset) return;
-
-            try {
-                const range = document.createRange();
-                range.setStart(node, startOffset);
-                range.setEnd(node, endOffset);
-
-                // 检查范围的边界矩形是否与选择区域有交集
-                const rangeRect = range.getBoundingClientRect();
-                if (this.isInSelectionRect(rangeRect, selectionRect)) {
-                    // 创建高亮span
-                    const highlightSpan = document.createElement('span');
-                    highlightSpan.className = 'multicursor-highlight';
-                    highlightSpan.style.backgroundColor = this.getHighlightStyle();
-                    highlightSpan.style.borderRadius = '2px';
-
-                    try {
-                        range.surroundContents(highlightSpan);
-
-                        // 保存选择到自定义存储
-                        this.storedSelections.push({
-                            element: highlightSpan,
-                            range: range,
-                            text: range.toString(),
-                            originalRange: range
-                        });
-                    } catch (e) {
-                        // 如果无法包装，尝试提取内容并重新插入
-                        const content = range.extractContents();
-                        if (content.textContent.trim() !== '') {
-                            highlightSpan.appendChild(content);
-                            range.insertNode(highlightSpan);
-
-                            // 重新设置选择范围到新插入的节点
-                            const newRange = document.createRange();
-                            newRange.selectNodeContents(highlightSpan);
-
-                            // 保存选择到自定义存储
-                            this.storedSelections.push({
-                                element: highlightSpan,
-                                range: newRange,
-                                text: highlightSpan.textContent,
-                                originalRange: range
-                            });
+                    } else {
+                        // 字符不在选择矩形内
+                        if (currentStart !== -1) {
+                            // 结束当前段
+                            segments.push({ start: currentStart, end: i });
+                            currentStart = -1;
                         }
                     }
+                    i++;
+                } catch (e) {
+                    i++;
+                    continue;
                 }
-            } catch (e) {
-                // 忽略错误
+            }
+
+            // 处理最后一个段（如果文本以在矩形内的字符结尾）
+            if (currentStart !== -1) {
+                segments.push({ start: currentStart, end: endIdx });
+            }
+
+            // 高亮所有找到的段
+            for (const segment of segments) {
+                this.applyHighlightToRangeByIndices(node, segment.start, segment.end);
             }
         }
 
-        // 检查特定位置的字符是否在选择区域内
-        isCharacterInSelection(index, node, selectionRect, tempSpan) {
-            if (index >= node.length) return false;
-
-            try {
-                // 为了测量字符位置，我们使用一种更实用的方法
-                // 创建一个包含到当前字符的范围
-                const range = document.createRange();
-                range.setStart(node, 0);
-                range.setEnd(node, index + 1);
-
-                const beforeRange = document.createRange();
-                beforeRange.setStart(node, 0);
-                beforeRange.setEnd(node, index);
-
-                // 获取字符的边界矩形
-                const fullRect = range.getBoundingClientRect();
-                const beforeRect = beforeRange.getBoundingClientRect();
-
-                // 估算字符位置
-                const charLeft = beforeRect.right || beforeRect.left;
-                const charTop = fullRect.top;
-                const charRight = fullRect.right;
-                const charBottom = fullRect.bottom;
-
-                const charRect = {
-                    left: charLeft,
-                    top: charTop,
-                    right: charRight,
-                    bottom: charBottom,
-                    width: charRight - charLeft,
-                    height: charBottom - charTop
-                };
-
-                return this.isInSelectionRect(charRect, selectionRect);
-            } catch (e) {
-                return false;
-            }
-        }
 
         // 处理复制事件 - 复制多选内容
         handleCopy(event) {
@@ -778,79 +577,57 @@
                 const startContainer = range.startContainer;
                 const endContainer = range.endContainer;
 
-                // 如果起始和结束容器不同，说明跨越了节点
-                if (startContainer !== endContainer) {
-                    return true;
+                // 获取范围的共同祖先容器
+                const commonAncestor = range.commonAncestorContainer;
+
+                // 如果起始和结束容器相同，无论是什么类型的节点，都不算跨越多个节点
+                if (startContainer === endContainer) {
+                    return false;
                 }
 
-                // 如果起始和结束容器相同但类型不同（一个是元素节点，一个是文本节点），说明跨越了节点
-                if (startContainer.nodeType !== endContainer.nodeType) {
-                    return true;
-                }
-
-                // 如果都是元素节点且不相同，说明跨越了节点
-                if (startContainer.nodeType === Node.ELEMENT_NODE &&
-                    endContainer.nodeType === Node.ELEMENT_NODE &&
-                    startContainer !== endContainer) {
-                    return true;
-                }
-
-                // 如果起始容器是元素节点，而结束容器是其子节点，可能跨越了多个文本节点
-                if (startContainer.nodeType === Node.ELEMENT_NODE &&
-                    startContainer.contains(endContainer) &&
-                    range.toString().includes(' ')) { // 如果选择的文本包含空格，可能跨越了多个文本节点
-                    // 检查范围内是否包含多个文本节点
-                    const walker = document.createTreeWalker(
-                        range.commonAncestorContainer,
-                        NodeFilter.SHOW_TEXT,
-                        {
-                            acceptNode: function (node) {
-                                if (range.intersectsNode(node)) {
-                                    return NodeFilter.FILTER_ACCEPT;
-                                }
-                                return NodeFilter.FILTER_REJECT;
+                // 检查范围内是否包含多个独立的文本节点（属于不同的父元素）
+                const walker = document.createTreeWalker(
+                    commonAncestor,
+                    NodeFilter.SHOW_TEXT,
+                    {
+                        acceptNode: function (node) {
+                            if (range.intersectsNode(node)) {
+                                return NodeFilter.FILTER_ACCEPT;
                             }
-                        },
-                        false
-                    );
-
-                    let textNodeCount = 0;
-                    let node;
-                    while (node = walker.nextNode()) {
-                        if (range.intersectsNode(node)) {
-                            textNodeCount++;
-                            if (textNodeCount > 1) {
-                                return true;
-                            }
+                            return NodeFilter.FILTER_REJECT;
                         }
+                    },
+                    false
+                );
+
+                let textNodes = [];
+                let node;
+                while (node = walker.nextNode()) {
+                    if (range.intersectsNode(node)) {
+                        textNodes.push(node);
                     }
                 }
 
+                // 检查这些文本节点是否都来自同一个父元素
+                // 如果它们都属于同一个父元素，则不算跨越多个节点
+                if (textNodes.length > 1) {
+                    const firstParent = textNodes[0].parentNode;
+                    const allSameParent = textNodes.every(textNode => textNode.parentNode === firstParent);
+
+                    // 如果不是所有文本节点都来自同一个父元素，则说明跨越了多个节点
+                    if (!allSameParent) {
+                        return true;
+                    }
+                }
+
+                // 如果所有文本节点都来自同一个父元素，说明没有跨越多个节点
                 return false;
             } catch (e) {
                 return false;
             }
         }
 
-        // 处理跨越多个节点的选择
-        handleCrossNodeSelection(clonedRange, originalRange) {
-            // 获取范围内的所有文本节点
-            const textNodes = this.getTextNodesInRange(clonedRange);
 
-            textNodes.forEach(textNode => {
-                if (textNode.nodeType === Node.TEXT_NODE && textNode.textContent.trim() !== '') {
-                    // 创建针对此文本节点的范围
-                    const nodeRange = document.createRange();
-                    nodeRange.selectNodeContents(textNode);
-
-                    // 检查此文本节点的范围是否与原始选择范围有交集
-                    if (this.rangesIntersect(clonedRange, nodeRange)) {
-                        // 获取交集部分
-                        this.highlightIntersection(textNode, clonedRange, originalRange);
-                    }
-                }
-            });
-        }
 
         // 获取范围内的所有文本节点
         getTextNodesInRange(range) {
@@ -879,25 +656,63 @@
             return textNodes;
         }
 
-        // 检查两个范围是否相交
-        rangesIntersect(range1, range2) {
-            try {
-                // 检查范围是否有交集
-                const isInRange1 = range1.compareBoundaryPoints(Range.END_TO_START, range2) <= 0 &&
-                    range1.compareBoundaryPoints(Range.START_TO_END, range2) >= 0;
-
-                const isInRange2 = range2.compareBoundaryPoints(Range.END_TO_START, range1) <= 0 &&
-                    range2.compareBoundaryPoints(Range.START_TO_END, range1) >= 0;
-
-                return isInRange1 || isInRange2 || range1.intersectsNode(range2.startContainer) || range1.intersectsNode(range2.endContainer);
-            } catch (e) {
-                // 备用检查方法
-                return range1.intersectsNode(range2.startContainer) ||
-                    range1.intersectsNode(range2.endContainer) ||
-                    range2.intersectsNode(range1.startContainer) ||
-                    range2.intersectsNode(range1.endContainer);
+        // 将相邻的文本节点按父节点分组
+        groupAdjacentTextNodes(textNodes, range) {
+            if (textNodes.length <= 1) {
+                return textNodes.map(node => [node]);
             }
+
+            const groups = [];
+            let currentGroup = [textNodes[0]];
+
+            for (let i = 1; i < textNodes.length; i++) {
+                const currentNode = textNodes[i];
+                const previousNode = textNodes[i - 1];
+
+                // 检查当前节点和前一个节点是否具有相同的父节点，且在DOM中相邻
+                if (previousNode.parentNode === currentNode.parentNode &&
+                    this.areNodesAdjacent(previousNode, currentNode)) {
+                    // 如果相邻且父节点相同，则加入当前组
+                    currentGroup.push(currentNode);
+                } else {
+                    // 否则开始新组
+                    groups.push([...currentGroup]);
+                    currentGroup = [currentNode];
+                }
+            }
+
+            // 添加最后一组
+            if (currentGroup.length > 0) {
+                groups.push(currentGroup);
+            }
+
+            return groups;
         }
+
+        // 检查两个节点是否在DOM中相邻
+        areNodesAdjacent(node1, node2) {
+            // 确保两个节点有相同的父节点
+            if (node1.parentNode !== node2.parentNode) {
+                return false;
+            }
+
+            // 检查是否相邻（node2紧跟在node1后面）
+            let sibling = node1.nextSibling;
+            while (sibling) {
+                if (sibling === node2) {
+                    return true;
+                }
+                if (sibling.nodeType !== Node.COMMENT_NODE && sibling.nodeType !== Node.TEXT_NODE && sibling.textContent.trim() === '') {
+                    // 跳过空的元素节点
+                    sibling = sibling.nextSibling;
+                    continue;
+                }
+                break;
+            }
+
+            return false;
+        }
+
 
         // 高亮两个范围的交集部分
         highlightIntersection(textNode, selectionRange, originalRange) {
@@ -1005,12 +820,15 @@
                 range.surroundContents(highlightSpan);
 
                 // 保存选择到自定义存储
-                this.storedSelections.push({
+                this.addSelectionToStore({
                     element: highlightSpan,
                     range: range,
                     text: range.toString(),
                     originalRange: originalRange
                 });
+
+                // 更新侧边栏显示
+                this.updateSidebarDisplay();
             } catch (e) {
                 // 如果无法直接包装，提取内容并包装
                 const content = range.extractContents();
@@ -1023,12 +841,15 @@
                     newRange.selectNodeContents(highlightSpan);
 
                     // 保存选择到自定义存储
-                    this.storedSelections.push({
+                    this.addSelectionToStore({
                         element: highlightSpan,
                         range: newRange,
                         text: highlightSpan.textContent,
                         originalRange: originalRange
                     });
+
+                    // 更新侧边栏显示
+                    this.updateSidebarDisplay();
                 }
             }
         }
@@ -1052,12 +873,15 @@
                 range.surroundContents(highlightSpan);
 
                 // 保存选择到自定义存储
-                this.storedSelections.push({
+                this.addSelectionToStore({
                     element: highlightSpan,
                     range: range,
                     text: range.toString(),
                     originalRange: originalRange
                 });
+
+                // 更新侧边栏显示
+                this.updateSidebarDisplay();
             } catch (e) {
                 // 如果无法包装部分节点，尝试提取内容
                 try {
@@ -1080,12 +904,15 @@
                         newRange.selectNodeContents(highlightSpan);
 
                         // 保存选择到自定义存储
-                        this.storedSelections.push({
+                        this.addSelectionToStore({
                             element: highlightSpan,
                             range: newRange,
                             text: highlightSpan.textContent,
                             originalRange: originalRange
                         });
+
+                        // 更新侧边栏显示
+                        this.updateSidebarDisplay();
                     }
                 } catch (ex) {
                     // 如果部分高亮失败，退回到整个节点高亮
@@ -1094,47 +921,228 @@
             }
         }
 
-        // 获取范围内的所有节点
-        getNodesInRange(range) {
-            const nodes = [];
-            const walker = document.createTreeWalker(
-                range.commonAncestorContainer,
-                NodeFilter.SHOW_ALL,
-                {
-                    acceptNode: function (node) {
-                        if (range.intersectsNode(node)) {
-                            return NodeFilter.FILTER_ACCEPT;
-                        }
-                        return NodeFilter.FILTER_REJECT;
-                    }
+
+
+
+
+
+
+        // 处理跨多节点的选择
+        handleMultiNodeSelection(selectionRange, originalRange) {
+            // 获取范围内的所有文本节点
+            const textNodes = this.getTextNodesInRange(selectionRange);
+
+            // 对每个文本节点进行处理
+            textNodes.forEach(textNode => {
+                // 检查文本节点是否在选择范围内
+                if (selectionRange.intersectsNode(textNode)) {
+                    // 对单个文本节点进行高亮处理
+                    this.highlightIntersection(textNode, selectionRange, originalRange);
                 }
-            );
-
-            let node;
-            while (node = walker.nextNode()) {
-                nodes.push(node);
-            }
-
-            return nodes;
+            });
         }
 
-        // 检查节点是否在范围内
-        isNodeInRange(node, range) {
-            const nodeRange = document.createRange();
+        // 移除嵌套的高亮节点
+        removeNestedHighlights() {
+            // 获取页面上所有的高亮节点
+            const allHighlights = document.querySelectorAll('.multicursor-highlight');
 
-            try {
-                if (node.nodeType === Node.TEXT_NODE) {
-                    nodeRange.selectNodeContents(node);
+            // 存储需要移除的嵌套节点
+            const nestedHighlights = [];
+
+            // 遍历每个高亮节点，检查是否被其他高亮节点包含
+            allHighlights.forEach(highlight => {
+                let parentNode = highlight.parentNode;
+                while (parentNode) {
+                    if (parentNode.classList && parentNode.classList.contains('multicursor-highlight')) {
+                        // 发现嵌套，将内部的高亮节点标记为需要移除
+                        nestedHighlights.push(highlight);
+                        break;
+                    }
+                    parentNode = parentNode.parentNode;
+                }
+            });
+
+            // 移除所有嵌套的高亮节点，保留其内容
+            nestedHighlights.forEach(highlight => {
+                // 提取高亮节点的内容
+                const content = document.createTextNode(highlight.textContent);
+                highlight.parentNode.replaceChild(content, highlight);
+
+                // 从存储中移除这个选择
+                const index = this.storedSelections.findIndex(sel => sel.element === highlight);
+                if (index !== -1) {
+                    this.storedSelections.splice(index, 1);
+                }
+            });
+        }
+
+        // 合并相邻的高亮节点
+        mergeAdjacentHighlights() {
+            // 获取页面上所有的高亮节点
+            const allHighlights = Array.from(document.querySelectorAll('.multicursor-highlight'));
+
+            // 按照DOM顺序对高亮节点进行排序
+            allHighlights.sort((a, b) => {
+                const position = a.compareDocumentPosition(b);
+
+                if (position & Node.DOCUMENT_POSITION_FOLLOWING) {
+                    // a在b之前
+                    return -1;
+                } else if (position & Node.DOCUMENT_POSITION_PRECEDING) {
+                    // a在b之后
+                    return 1;
                 } else {
-                    nodeRange.selectNode(node);
+                    // 节点相同或无法比较
+                    return 0;
+                }
+            });
+
+            // 标记需要合并的节点
+            const highlightsToMerge = [];
+
+            // 重新实现相邻节点合并逻辑，支持多个连续相邻节点
+            let i = 0;
+            while (i < allHighlights.length) {
+                let current = allHighlights[i];
+                let sequence = [current]; // 当前连续序列
+
+                // 查找从当前节点开始的连续相邻节点序列
+                while (i < allHighlights.length - 1) {
+                    const next = allHighlights[i + 1];
+
+                    // 检查两个高亮节点是否相邻（有相同的父节点且中间没有其他内容）
+                    if (current.parentNode === next.parentNode) {
+                        // 检查两个节点之间是否还有其他节点
+                        let isTrulyAdjacent = true;
+                        let sibling = current.nextSibling;
+                        while (sibling && sibling !== next) {
+                            // 如果中间有任何有意义的节点（元素节点或非空白文本节点），都不算相邻
+                            if (sibling.nodeType === Node.ELEMENT_NODE ||
+                                (sibling.nodeType === Node.TEXT_NODE && sibling.nodeValue.trim() !== '')) {
+                                isTrulyAdjacent = false;
+                                break;
+                            }
+                            sibling = sibling.nextSibling;
+                        }
+
+                        if (isTrulyAdjacent) {
+                            // 相邻，加入序列
+                            sequence.push(next);
+                            current = next; // 更新当前节点
+                            i++; // 移动到下一个节点
+                        } else {
+                            break; // 不相邻，结束当前序列
+                        }
+                    } else {
+                        break; // 不相邻，结束当前序列
+                    }
                 }
 
-                // 检查两个范围是否有交集
-                return range.compareBoundaryPoints(Range.END_TO_START, nodeRange) <= 0 &&
-                    range.compareBoundaryPoints(Range.START_TO_END, nodeRange) >= 0;
-            } catch (e) {
-                // 如果无法创建范围，尝试其他方法
-                return range.intersectsNode(node);
+                // 如果序列中有多个节点，需要合并
+                if (sequence.length > 1) {
+                    highlightsToMerge.push(sequence);
+                }
+
+                i++; // 移动到下一个未处理的节点
+            }
+
+            console.log('Highlights to merge:', highlightsToMerge);
+
+            // 执行合并操作
+            highlightsToMerge.forEach(sequence => {
+                // 合并序列中所有节点的文本内容
+                const combinedText = sequence.map(node => node.textContent).join('');
+
+                // 创建新的高亮节点
+                const mergedHighlight = document.createElement('span');
+                mergedHighlight.className = 'multicursor-highlight';
+                mergedHighlight.style.backgroundColor = this.getHighlightStyle();
+                mergedHighlight.style.borderRadius = '2px';
+                mergedHighlight.textContent = combinedText;
+
+                // 替换序列中的所有节点
+                const firstNode = sequence[0];
+                firstNode.parentNode.insertBefore(mergedHighlight, firstNode);
+
+                // 移除序列中的所有原始节点
+                sequence.forEach(node => {
+                    node.parentNode.removeChild(node);
+                });
+
+                // 更新存储中的选择信息
+                // 收集序列中所有节点在存储中的索引
+                const indicesInStorage = [];
+                sequence.forEach(node => {
+                    const index = this.storedSelections.findIndex(sel => sel.element === node);
+                    if (index !== -1) {
+                        indicesInStorage.push(index);
+                    }
+                });
+
+                if (indicesInStorage.length > 0) {
+                    // 按降序排序索引，从后往前删除，避免索引变化问题
+                    indicesInStorage.sort((a, b) => b - a);
+
+                    // 删除除了第一个以外的所有记录
+                    for (let j = 1; j < indicesInStorage.length; j++) {
+                        this.storedSelections.splice(indicesInStorage[j], 1);
+                    }
+
+                    // 更新第一个记录的元素和文本
+                    const firstIndex = indicesInStorage[0];
+                    if (firstIndex !== -1 && this.storedSelections[firstIndex]) {
+                        this.storedSelections[firstIndex].element = mergedHighlight;
+                        this.storedSelections[firstIndex].text = combinedText;
+                    }
+                }
+            });
+        }
+
+        // 添加选中项并更新侧边栏
+        addSelectionToStore(selection) {
+            // 检查是否已存在相同的选择
+            const existingIndex = this.storedSelections.findIndex(sel =>
+                sel.range && selection.range &&
+                sel.range.toString() === selection.range.toString()
+            );
+
+            if (existingIndex !== -1) {
+                // 如果已存在，则移除它（切换选中状态）
+                const removedSelection = this.storedSelections.splice(existingIndex, 1)[0];
+                // 如果存在高亮元素，恢复原始文本
+                if (removedSelection.element && removedSelection.element.parentNode) {
+                    try {
+                        // 获取原始文本内容
+                        const originalText = removedSelection.text || removedSelection.element.textContent;
+                        const textNode = document.createTextNode(originalText);
+                        removedSelection.element.parentNode.replaceChild(textNode, removedSelection.element);
+                    } catch (e) {
+                        console.warn('Failed to restore original text when toggling selection:', e);
+                        // 如果恢复失败，至少移除高亮元素
+                        if (removedSelection.element.parentNode) {
+                            removedSelection.element.parentNode.removeChild(removedSelection.element);
+                        }
+                    }
+                }
+                return false; // 表示移除了一个选择
+            } else {
+                // 添加新的选择
+                this.storedSelections.push(selection);
+                return true; // 表示添加了一个选择
+            }
+        }
+
+        // 更新侧边栏显示
+        updateSidebarDisplay() {
+            if (this.sideBarEnabled) {
+                // 检查页面中是否存在高亮标签，而不是依赖storedSelections长度
+                const hasHighlights = document.querySelectorAll('.multicursor-highlight').length > 0;
+                if (hasHighlights) {
+                    this.createSidebar();
+                } else {
+                    this.removeSidebar();
+                }
             }
         }
 
@@ -1206,10 +1214,332 @@
             }).join('\n');
         }
 
+        // 创建侧边栏
+        createSidebar() {
+            if (!this.sideBarEnabled || !this.storedSelections || this.storedSelections.length === 0) {
+                return;
+            }
+
+            // 如果侧边栏已存在，先移除
+            this.removeSidebar();
+
+            // 创建侧边栏容器
+            this.sidebarElement = document.createElement('div');
+            this.sidebarElement.id = 'multicursor-sidebar';
+            this.sidebarElement.style.cssText = `
+                position: fixed;
+                top: 0;
+                right: 0;
+                width: 300px;
+                height: 100vh;
+                background: rgba(255, 255, 255, 0.95);
+                border-left: 1px solid #ddd;
+                box-shadow: -2px 0 10px rgba(0, 0, 0, 0.1);
+                z-index: 2147483647;
+                overflow-y: auto;
+                padding: 10px;
+                font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+                font-size: 14px;
+                backdrop-filter: blur(10px);
+            `;
+
+            // 创建标题
+            const title = document.createElement('div');
+            title.textContent = '选中内容列表';
+            title.style.cssText = `
+                font-weight: bold;
+                margin-bottom: 15px;
+                padding-bottom: 10px;
+                border-bottom: 1px solid #eee;
+                font-size: 16px;
+                color: #333;
+            `;
+            this.sidebarElement.appendChild(title);
+
+            // 添加关闭按钮
+            const closeBtn = document.createElement('button');
+            closeBtn.innerHTML = '&times;';
+            closeBtn.style.cssText = `
+                position: absolute;
+                top: 10px;
+                right: 10px;
+                background: none;
+                border: none;
+                font-size: 20px;
+                cursor: pointer;
+                color: #999;
+            `;
+            closeBtn.onclick = (e) => {
+                e.stopPropagation();
+                e.preventDefault();
+                this.removeSidebar();
+            };
+            this.sidebarElement.appendChild(closeBtn);
+
+            // 添加选中内容列表
+            this.updateSidebarContent();
+
+            // 添加到页面
+            document.body.appendChild(this.sidebarElement);
+        }
+
+        // 更新侧边栏内容
+        updateSidebarContent() {
+            if (!this.sidebarElement) {
+                return;
+            }
+
+            // 清空现有内容（保留标题和关闭按钮）
+            const children = Array.from(this.sidebarElement.children);
+            for (let i = 2; i < children.length; i++) {  // 保留标题和关闭按钮
+                this.sidebarElement.removeChild(children[i]);
+            }
+
+            // 获取页面中的所有高亮标签，而不是使用storedSelections
+            const allHighlights = document.querySelectorAll('.multicursor-highlight');
+            console.log('All Highlights:', allHighlights);
+
+            // 添加每个高亮内容项
+            allHighlights.forEach((highlight, index) => {
+                // 获取高亮标签的文本内容
+                const textContent = highlight.textContent || '';
+
+                // 如果高亮标签内容为空，则自动移除这个高亮
+                if (!textContent.trim()) {
+                    this.removeHighlightElement(highlight);
+                    return; // 跳过这个高亮的显示
+                }
+
+                const item = document.createElement('div');
+                item.className = 'sidebar-selection-item';
+                item.style.cssText = `
+                    border: 1px solid #e0e0e0;
+                    border-radius: 4px;
+                    margin-bottom: 10px;
+                    padding: 10px;
+                    background: #fafafa;
+                    position: relative;
+                `;
+
+                // 创建内容预览
+                const contentPreview = document.createElement('div');
+                contentPreview.style.cssText = `
+                    margin-bottom: 8px;
+                    font-size: 13px;
+                    line-height: 1.4;
+                    max-height: 120px;
+                    overflow: hidden;
+                `;
+
+                contentPreview.textContent = textContent.substring(0, 100) + (textContent.length > 100 ? '...' : '');
+                item.appendChild(contentPreview);
+
+                // 创建操作按钮
+                const buttonContainer = document.createElement('div');
+                buttonContainer.style.cssText = `
+                    display: flex;
+                    justify-content: flex-end;
+                    gap: 5px;
+                `;
+
+                // 删除按钮
+                const deleteBtn = document.createElement('button');
+                deleteBtn.textContent = '删除';
+                deleteBtn.style.cssText = `
+                    background: #ff4757;
+                    color: white;
+                    border: none;
+                    border-radius: 3px;
+                    padding: 4px 8px;
+                    font-size: 11px;
+                    cursor: pointer;
+                `;
+                deleteBtn.onclick = (e) => {
+                    e.stopPropagation();
+                    e.preventDefault();
+                    this.removeHighlightElement(highlight);  // 传递实际的高亮元素
+                    this.updateSidebarContent();
+
+                    // 如果没有更多高亮标签，隐藏侧边栏
+                    const remainingHighlights = document.querySelectorAll('.multicursor-highlight').length;
+                    if (remainingHighlights === 0) {
+                        this.removeSidebar();
+                    }
+                };
+                buttonContainer.appendChild(deleteBtn);
+
+                item.appendChild(buttonContainer);
+                this.sidebarElement.appendChild(item);
+            });
+        }
+
+        // 获取指定范围内的高亮标签
+        getHighlightsInRange(range) {
+            const highlightsInRange = [];
+
+            // 获取范围的起始和结束容器及偏移量
+            const startContainer = range.startContainer;
+            const endContainer = range.endContainer;
+            const startOffset = range.startOffset;
+            const endOffset = range.endOffset;
+
+            // 使用TreeWalker来查找范围内的高亮标签
+            const walker = document.createTreeWalker(
+                document.body,
+                NodeFilter.SHOW_ELEMENT,
+                {
+                    acceptNode: function (node) {
+                        // 检查是否为高亮标签
+                        if (node.classList && node.classList.contains('multicursor-highlight')) {
+                            // 检查该节点是否在给定范围内
+                            const nodeRange = document.createRange();
+                            nodeRange.selectNode(node);
+
+                            // 检查节点范围是否与给定范围相交
+                            const intersects = this.rangesIntersect(range, nodeRange);
+                            nodeRange.detach();
+
+                            if (intersects) {
+                                return NodeFilter.FILTER_ACCEPT;
+                            }
+                        }
+                        return NodeFilter.FILTER_SKIP;
+                    }.bind(this)
+                }
+            );
+
+            let node;
+            while (node = walker.nextNode()) {
+                highlightsInRange.push(node);
+            }
+
+            return highlightsInRange;
+        }
+
+        // 检查两个范围是否相交
+        rangesIntersect(range1, range2) {
+            try {
+                // 简单方法：检查两个范围的边界点
+                // 如果range2的起点在range1内，或range2的终点在range1内，或range1的起点在range2内，或range1的终点在range2内，则相交
+                let startInRange1 = false;
+                let endInRange1 = false;
+                let startInRange2 = false;
+                let endInRange2 = false;
+
+                try {
+                    startInRange1 = range1.compareBoundaryPoints(Range.START_TO_START, range2) <= 0 &&
+                        range1.compareBoundaryPoints(Range.END_TO_START, range2) >= 0;
+                } catch (e) { }
+
+                try {
+                    endInRange1 = range1.compareBoundaryPoints(Range.START_TO_END, range2) <= 0 &&
+                        range1.compareBoundaryPoints(Range.END_TO_END, range2) >= 0;
+                } catch (e) { }
+
+                try {
+                    startInRange2 = range2.compareBoundaryPoints(Range.START_TO_START, range1) <= 0 &&
+                        range2.compareBoundaryPoints(Range.END_TO_START, range1) >= 0;
+                } catch (e) { }
+
+                try {
+                    endInRange2 = range2.compareBoundaryPoints(Range.START_TO_END, range1) <= 0 &&
+                        range2.compareBoundaryPoints(Range.END_TO_END, range1) >= 0;
+                } catch (e) { }
+
+                return startInRange1 || endInRange1 || startInRange2 || endInRange2;
+            } catch (e) {
+                // 如果比较出错，保守地认为不相交
+                return false;
+            }
+        }
+
+        // 移除指定的高亮元素
+        removeHighlightElement(highlightElement) {
+            if (highlightElement && highlightElement.parentNode) {
+                try {
+                    // 获取高亮元素的文本内容
+                    const textContent = highlightElement.textContent;
+                    // 创建文本节点
+                    const textNode = document.createTextNode(textContent);
+                    // 用文本节点替换高亮元素
+                    highlightElement.parentNode.replaceChild(textNode, highlightElement);
+                } catch (e) {
+                    console.warn('Failed to restore original text:', e);
+                    // 如果恢复失败，至少移除高亮元素
+                    if (highlightElement.parentNode) {
+                        highlightElement.parentNode.removeChild(highlightElement);
+                    }
+                }
+
+                // 同时从storedSelections中移除对应的项
+                const elementIndex = this.storedSelections.findIndex(sel => sel.element === highlightElement);
+                if (elementIndex !== -1) {
+                    this.storedSelections.splice(elementIndex, 1);
+                }
+
+                // 更新侧边栏显示
+                this.updateSidebarDisplay();
+            }
+        }
+
+        // 移除选中项（保留此方法以维持向后兼容）
+        removeSelection(index) {
+            if (index >= 0 && index < this.storedSelections.length) {
+                const removedSelection = this.storedSelections.splice(index, 1)[0];
+
+                // 如果存在高亮元素，恢复原始文本
+                if (removedSelection.element && removedSelection.element.parentNode) {
+                    try {
+                        // 获取原始文本内容
+                        const originalText = removedSelection.text || removedSelection.element.textContent;
+                        const textNode = document.createTextNode(originalText);
+                        removedSelection.element.parentNode.replaceChild(textNode, removedSelection.element);
+                    } catch (e) {
+                        console.warn('Failed to restore original text:', e);
+                        // 如果恢复失败，至少移除高亮元素
+                        if (removedSelection.element.parentNode) {
+                            removedSelection.element.parentNode.removeChild(removedSelection.element);
+                        }
+                    }
+                }
+
+                // 更新侧边栏显示
+                this.updateSidebarDisplay();
+            }
+        }
+
+        // 移除侧边栏
+        removeSidebar() {
+            if (this.sidebarElement && this.sidebarElement.parentNode) {
+                this.sidebarElement.parentNode.removeChild(this.sidebarElement);
+                this.sidebarElement = null;
+            }
+        }
+
+        // 切换侧边栏显示
+        toggleSidebar() {
+            if (this.sidebarElement) {
+                this.removeSidebar();
+            } else {
+                this.createSidebar();
+            }
+        }
+
         // 检查是否是输入元素
         isInputElement(element) {
             const tagName = element.tagName.toLowerCase();
             return tagName === 'input' || tagName === 'textarea' || element.contentEditable === 'true';
+        }
+
+        // 检查点击是否在侧边栏内
+        isClickInSidebar(event) {
+            if (!this.sidebarElement) {
+                return false;
+            }
+
+            // 检查点击目标是否在侧边栏内
+            return this.sidebarElement.contains(event.target) ||
+                event.target === this.sidebarElement;
         }
 
         // 处理来自popup的消息
@@ -1280,6 +1610,18 @@
                         this.copyOrder = request.copyOrder;
                         // 同时更新到存储
                         this.updateSetting('copyOrder', request.copyOrder);
+                    }
+                    if (request.sideBarEnabled !== undefined) {
+                        this.sideBarEnabled = request.sideBarEnabled;
+                        // 同时更新到存储
+                        this.updateSetting('sideBarEnabled', request.sideBarEnabled);
+                        // 根据设置显示或隐藏侧边栏
+                        const hasHighlights = document.querySelectorAll('.multicursor-highlight').length > 0;
+                        if (this.sideBarEnabled && hasHighlights) {
+                            this.createSidebar();
+                        } else {
+                            this.removeSidebar();
+                        }
                     }
                     sendResponse({ success: true });
                     break;
@@ -1394,6 +1736,15 @@
 
                 // 加载复制顺序设置
                 this.copyOrder = savedSettings.copyOrder || 'selection';
+
+                // 加载侧边栏设置
+                this.sideBarEnabled = savedSettings.sideBarEnabled !== false;  // 默认为true
+
+                // 如果侧边栏已启用且有选中项，创建侧边栏
+                const hasHighlights = document.querySelectorAll('.multicursor-highlight').length > 0;
+                if (this.sideBarEnabled && hasHighlights) {
+                    this.createSidebar();
+                }
 
                 console.log('Final loaded settings - Color:', this.highlightColor, 'Opacity:', this.highlightOpacity);
             });

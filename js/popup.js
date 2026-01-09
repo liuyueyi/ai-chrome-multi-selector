@@ -36,6 +36,7 @@ const defaults = {
     highlightColor: 'blue',
     highlightOpacity: '0.5',
     copyOrder: 'selection',  // 默认按选中顺序复制
+    sideBarEnabled: true,  // 默认开启侧边选中区
     shortcuts: {
         multiSelect: { enabled: true },
         areaSelect: { enabled: true },
@@ -118,6 +119,7 @@ function loadSettings() {
         const colorSelect = document.getElementById('highlightColor');
         const opacitySelect = document.getElementById('highlightOpacity');
         const copyOrderSelect = document.getElementById('copyOrder');
+        const sidebarToggle = document.getElementById('showSidebar');
 
         if (colorSelect) {
             colorSelect.value = settings.highlightColor;
@@ -127,6 +129,9 @@ function loadSettings() {
         }
         if (copyOrderSelect) {
             copyOrderSelect.value = settings.copyOrder || 'selection';
+        }
+        if (sidebarToggle) {
+            sidebarToggle.checked = settings.sideBarEnabled !== false;  // 默认为true
         }
 
         // 渲染快捷键
@@ -139,6 +144,7 @@ function saveSettings() {
     const colorSelect = document.getElementById('highlightColor');
     const opacitySelect = document.getElementById('highlightOpacity');
     const copyOrderSelect = document.getElementById('copyOrder');
+    const sidebarToggle = document.getElementById('showSidebar');
 
     if (colorSelect && opacitySelect) {
         settings.highlightColor = colorSelect.value;
@@ -146,6 +152,9 @@ function saveSettings() {
 
         if (copyOrderSelect) {
             settings.copyOrder = copyOrderSelect.value;
+        }
+        if (sidebarToggle) {
+            settings.sideBarEnabled = sidebarToggle.checked;
         }
 
         storage.set({ multiCursorSettings: settings }, (error) => {
@@ -168,7 +177,8 @@ function saveSettings() {
                     action: "updateSettings",
                     highlightColor: settings.highlightColor,
                     highlightOpacity: settings.highlightOpacity,
-                    copyOrder: settings.copyOrder
+                    copyOrder: settings.copyOrder,
+                    sideBarEnabled: settings.sideBarEnabled
                 });
             }
         });
@@ -250,6 +260,11 @@ function resetToDefaults() {
         colorSelect.value = settings.highlightColor;
         opacitySelect.value = settings.highlightOpacity;
 
+        const sidebarToggle = document.getElementById('showSidebar');
+        if (sidebarToggle) {
+            sidebarToggle.checked = settings.sideBarEnabled !== false;  // 默认为true
+        }
+
         // 保存并更新UI
         storage.set({ multiCursorSettings: settings }, (error) => {
             if (error) {
@@ -296,6 +311,11 @@ function bindEventListeners() {
     }
     if (copyOrderSelect) {
         copyOrderSelect.addEventListener('change', saveSettings);
+    }
+
+    const sidebarToggle = document.getElementById('showSidebar');
+    if (sidebarToggle) {
+        sidebarToggle.addEventListener('change', saveSettings);
     }
 
     // 绑定重置按钮事件
